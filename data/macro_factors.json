@@ -1,0 +1,44 @@
+{
+  "_comment": "宏观与地缘政治因子。可手工编辑或由 LLM 每日更新；数值范围 -2(强利空) ~ +2(强利多)。",
+  "as_of": "2026-05-09",
+  "factors": {
+    "global_supply": {
+      "score": -0.5,
+      "note": "巴西大豆收割推进、美麦丰产预期，全球供应宽松"
+    },
+    "geopolitics": {
+      "score": 0.8,
+      "note": "黑海航运保险费率上调，乌粮出口节奏放缓，对小麦/玉米偏多"
+    },
+    "domestic_policy": {
+      "score": 0.3,
+      "note": "中央储备小麦轮换收购价小幅上调，托底意图明确"
+    },
+    "weather": {
+      "score": 0.2,
+      "note": "黄淮局部干旱风险升温，关注下旬降雨"
+    },
+    "currency": {
+      "score": -0.1,
+      "note": "美元指数小幅走强，进口成本边际上行"
+    },
+    "energy": {
+      "score": 0.4,
+      "note": "原油站稳 80 美元，乙醇/生柴需求支撑玉米与油料"
+    },
+    "demand_feed": {
+      "score": -0.2,
+      "note": "生猪存栏环比微降，饲用需求季节性偏弱"
+    }
+  },
+  "grain_exposure": {
+    "粳稻":   {"global_supply": 0.3, "domestic_policy": 0.6, "weather": 0.4},
+    "中籼稻": {"global_supply": 0.3, "domestic_policy": 0.5, "weather": 0.5},
+    "早籼稻": {"global_supply": 0.2, "domestic_policy": 0.5, "weather": 0.6},
+    "晚籼稻": {"global_supply": 0.2, "domestic_policy": 0.5, "weather": 0.6},
+    "小麦":   {"global_supply": 0.6, "geopolitics": 0.7, "weather": 0.5, "domestic_policy": 0.5},
+    "玉米":   {"global_supply": 0.6, "geopolitics": 0.5, "energy": 0.5, "demand_feed": 0.6, "currency": 0.3},
+    "大豆":   {"global_supply": 0.8, "currency": 0.5, "demand_feed": 0.5, "geopolitics": 0.3},
+    "油菜籽": {"global_supply": 0.5, "energy": 0.6, "currency": 0.4}
+  }
+}

@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>粮油供应链监测看板 · gusujushi</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  :root {
+    --bg: #0b1220;
+    --panel: #131c2f;
+    --panel-2: #1a2540;
+    --line: #25324f;
+    --text: #e6ecf5;
+    --muted: #8da0c4;
+    --accent: #ffb547;
+    --good: #3ddc97;
+    --warn: #ff7a59;
+    --bad: #ff5c8a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+  }
+  header {
+    padding: 10px 16px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 16px;
+    background: linear-gradient(90deg, #0e1830, #131c2f);
+  }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: 1px; }
+  header .meta { color: var(--muted); font-size: 12px; }
+  header .filters { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  header select, header button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+  }
+  header button:hover { border-color: var(--accent); color: var(--accent); }
+
+  main {
+    display: grid;
+    grid-template-columns: 1.6fr 1fr;
+    grid-template-rows: 1fr 1fr;
+    gap: 10px; padding: 10px; height: calc(100% - 49px);
+  }
+  #map { grid-row: 1 / span 2; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; display: flex; flex-direction: column; min-height: 0; }
+  .panel h3 { margin: 0 0 6px 0; font-size: 13px; color: var(--accent); letter-spacing: 1px; }
+  .panel .chart { flex: 1; min-height: 0; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 8px; }
+  .kpi { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  .kpi .label { color: var(--muted); font-size: 11px; }
+  .kpi .value { font-size: 16px; font-weight: 600; color: var(--accent); }
+  .legend {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    padding: 6px 10px; color: var(--text); font-size: 12px; line-height: 1.7;
+  }
+  .legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+    margin-right: 6px; vertical-align: middle; }
+  .leaflet-popup-content-wrapper { background: var(--panel); color: var(--text); border-radius: 8px; }
+  .leaflet-popup-tip { background: var(--panel); }
+  .leaflet-popup-content { margin: 8px 12px; font-size: 12px; line-height: 1.6; }
+  .leaflet-popup-content b { color: var(--accent); }
+  .leaflet-container { background: #0c1328; }
+
+  .switch { display: inline-flex; gap: 4px; }
+  .switch button.active { background: var(--accent); color: #1a1300; border-color: var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>粮油供应链监测看板</h1>
+  <span class="meta" id="updated">加载中…</span>
+  <div class="filters">
+    <span class="switch" id="layerSwitch">
+      <button data-layer="warehouses" class="active">仓储网点</button>
+      <button data-layer="investments">投资项目</button>
+      <button data-layer="both">叠加</button>
+    </span>
+    <select id="provinceFilter"><option value="">全部省份</option></select>
+    <select id="grainFilter"><option value="">全部品类</option></select>
+    <button id="resetView">重置视图</button>
+  </div>
+</header>
+
+<main>
+  <div id="map"></div>
+
+  <div class="panel">
+    <h3>核心指标 · 库存与投资</h3>
+    <div class="kpis" id="kpis"></div>
+    <div class="chart" id="chartGrain"></div>
+  </div>
+
+  <div class="panel">
+    <h3>价格走势（近 90 天）</h3>
+    <div class="chart" id="chartPrice"></div>
+  </div>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+<script>
+const COLORS = {
+  正常: "#3ddc97", 满仓预警: "#ff7a59", 出库中: "#ffb547", 检修: "#8da0c4",
+};
+const INV_COLORS = {
+  立项中: "#8da0c4", 建设中: "#ffb547", 已投产: "#3ddc97", 已完成: "#5b8def",
+};
+
+let DATA = { warehouses: [], investments: [], prices: [] };
+let map, layerWH, layerINV;
+let chartGrain, chartPrice;
+let activeLayer = "warehouses";
+
+async function loadCSV(path) {
+  const res = await fetch(path);
+  if (!res.ok) throw new Error(`加载失败: ${path}`);
+  const text = await res.text();
+  return Papa.parse(text, { header: true, dynamicTyping: true, skipEmptyLines: true }).data;
+}
+
+function num(v) { return typeof v === "number" ? v : parseFloat(v) || 0; }
+function fmt(n) {
+  if (n >= 1e8) return (n/1e8).toFixed(2) + "亿";
+  if (n >= 1e4) return (n/1e4).toFixed(1) + "万";
+  return n.toLocaleString();
+}
+
+function initMap() {
+  map = L.map("map", { zoomControl: true }).setView([34.5, 108], 4);
+  L.tileLayer(
+    "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
+    { attribution: "© OSM · CartoDB", subdomains: "abcd", maxZoom: 18 }
+  ).addTo(map);
+
+  // 图例
+  const legend = L.control({ position: "bottomright" });
+  legend.onAdd = function() {
+    const div = L.DomUtil.create("div", "legend");
+    div.innerHTML =
+      `<b>仓储</b> ` +
+      Object.entries(COLORS).map(([k,v]) => `<span class="dot" style="background:${v}"></span>${k}`).join("　") +
+      `<br/><b>投资</b> ` +
+      Object.entries(INV_COLORS).map(([k,v]) => `<span class="dot" style="background:${v}"></span>${k}`).join("　") +
+      `<br/><span style="color:var(--muted)">圆圈大小 = 仓容 / 投资额</span>`;
+    return div;
+  };
+  legend.addTo(map);
+}
+
+function renderWarehouses(rows) {
+  if (layerWH) map.removeLayer(layerWH);
+  layerWH = L.layerGroup();
+  rows.forEach(w => {
+    const cap = num(w.capacity_ton);
+    const inv = num(w.inventory_ton);
+    const util = num(w.utilization);
+    const radius = Math.max(5, Math.sqrt(cap) / 25);
+    const color = COLORS[w.status] || "#5b8def";
+    const m = L.circleMarker([num(w.lat), num(w.lng)], {
+      radius, color, weight: 1, fillColor: color, fillOpacity: 0.55,
+    });
+    m.bindPopup(`
+      <b>${w.name}</b> <span style="color:var(--muted)">(${w.warehouse_id})</span><br/>
+      ${w.province} · ${w.city}　<span style="color:${color}">${w.status}</span><br/>
+      主品类：${w.main_grain}${w.secondary_grain ? "／"+w.secondary_grain : ""}<br/>
+      仓容：${fmt(cap)} 吨　库存：${fmt(inv)} 吨<br/>
+      在库率：<b>${(util*100).toFixed(0)}%</b><br/>
+      库龄结构：新粮 ${(num(w.age_new_pct)*100).toFixed(0)}% ·
+      一年陈 ${(num(w.age_1y_pct)*100).toFixed(0)}% ·
+      两年+ ${(num(w.age_2y_plus_pct)*100).toFixed(0)}%
+    `);
+    layerWH.addLayer(m);
+  });
+  if (activeLayer !== "investments") layerWH.addTo(map);
+}
+
+function renderInvestments(rows) {
+  if (layerINV) map.removeLayer(layerINV);
+  layerINV = L.layerGroup();
+  rows.forEach(p => {
+    const amt = num(p.amount_yi);
+    const radius = Math.max(6, Math.sqrt(amt) * 4);
+    const color = INV_COLORS[p.status] || "#5b8def";
+    const m = L.circleMarker([num(p.lat), num(p.lng)], {
+      radius, color, weight: 2, fillColor: color, fillOpacity: 0.25,
+    });
+    m.bindPopup(`
+      <b>${p.name}</b> <span style="color:var(--muted)">(${p.project_id})</span><br/>
+      ${p.province} · ${p.city}　类型：${p.type}<br/>
+      投资：<b>${amt.toFixed(2)} 亿元</b>　状态：<span style="color:${color}">${p.status}</span><br/>
+      进度：${p.progress_pct}%<br/>
+      ${p.start_date} → ${p.expected_complete}<br/>
+      关联仓库：${p.linked_warehouse || "—"}
+    `);
+    layerINV.addLayer(m);
+  });
+  if (activeLayer !== "warehouses") layerINV.addTo(map);
+}
+
+function renderKPIs(warehouses, investments) {
+  const totalCap = warehouses.reduce((s, w) => s + num(w.capacity_ton), 0);
+  const totalInv = warehouses.reduce((s, w) => s + num(w.inventory_ton), 0);
+  const utilAvg = totalCap ? totalInv / totalCap : 0;
+  const totalAmt = investments.reduce((s, p) => s + num(p.amount_yi), 0);
+  const inProgress = investments.filter(p => p.status === "建设中" || p.status === "立项中").length;
+  const warn = warehouses.filter(w => w.status === "满仓预警").length;
+  const items = [
+    ["仓储网点", `${warehouses.length}`],
+    ["总仓容", `${fmt(totalCap)} 吨`],
+    ["在库率", `${(utilAvg*100).toFixed(1)}%`],
+    ["满仓预警", `${warn}`],
+    ["投资项目", `${investments.length}`],
+    ["在投/拟投", `${inProgress}`],
+    ["投资总额", `${totalAmt.toFixed(1)} 亿`],
+    ["覆盖省份", `${new Set(warehouses.map(w => w.province)).size}`],
+  ];
+  document.getElementById("kpis").innerHTML = items
+    .map(([k, v]) => `<div class="kpi"><div class="label">${k}</div><div class="value">${v}</div></div>`)
+    .join("");
+}
+
+function renderGrainChart(warehouses) {
+  // 按品类汇总库存（取主品类）
+  const agg = {};
+  warehouses.forEach(w => {
+    const g = w.main_grain || "其他";
+    agg[g] = (agg[g] || 0) + num(w.inventory_ton);
+  });
+  const data = Object.entries(agg).sort((a,b) => b[1] - a[1]);
+  chartGrain.setOption({
+    grid: { top: 20, left: 60, right: 20, bottom: 30 },
+    tooltip: { trigger: "axis", axisPointer: { type: "shadow" },
+      formatter: p => `${p[0].name}<br/>库存：${fmt(p[0].value)} 吨` },
+    xAxis: { type: "category", data: data.map(d => d[0]),
+      axisLabel: { color: "#8da0c4" }, axisLine: { lineStyle: { color: "#25324f" } } },
+    yAxis: { type: "value", axisLabel: { color: "#8da0c4",
+      formatter: v => v >= 1e4 ? (v/1e4).toFixed(0)+"万" : v },
+      splitLine: { lineStyle: { color: "#1a2540" } } },
+    series: [{
+      type: "bar", data: data.map(d => d[1]),
+      itemStyle: { color: { type: "linear", x: 0, y: 0, x2: 0, y2: 1,
+        colorStops: [{ offset: 0, color: "#ffb547" }, { offset: 1, color: "#ff7a59" }] } },
+      barMaxWidth: 32,
+    }],
+  });
+}
+
+function renderPriceChart(prices) {
+  const today = new Date();
+  const cutoff = new Date(today.getTime() - 90 * 86400000);
+  const recent = prices.filter(p => new Date(p.date) >= cutoff);
+  const grains = [...new Set(recent.map(p => p.grain))];
+  const dates = [...new Set(recent.map(p => p.date))].sort();
+  const series = grains.map(g => ({
+    name: g, type: "line", showSymbol: false, smooth: true,
+    data: dates.map(d => {
+      const r = recent.find(p => p.date === d && p.grain === g);
+      return r ? r.price_yuan_per_ton : null;
+    }),
+  }));
+  chartPrice.setOption({
+    grid: { top: 30, left: 55, right: 10, bottom: 50 },
+    tooltip: { trigger: "axis" },
+    legend: { type: "scroll", textStyle: { color: "#8da0c4" }, top: 0 },
+    xAxis: { type: "category", data: dates, axisLabel: { color: "#8da0c4",
+      formatter: v => v.slice(5) },
+      axisLine: { lineStyle: { color: "#25324f" } } },
+    yAxis: { type: "value", scale: true, axisLabel: { color: "#8da0c4" },
+      splitLine: { lineStyle: { color: "#1a2540" } } },
+    series,
+    color: ["#ffb547","#3ddc97","#5b8def","#ff7a59","#ff5c8a","#a78bfa","#22d3ee","#facc15"],
+  });
+}
+
+function applyFilters() {
+  const province = document.getElementById("provinceFilter").value;
+  const grain = document.getElementById("grainFilter").value;
+  const filterW = w =>
+    (!province || w.province === province) &&
+    (!grain || w.main_grain === grain || w.secondary_grain === grain);
+  const filterI = p =>
+    (!province || p.province === province);
+  const ws = DATA.warehouses.filter(filterW);
+  const is_ = DATA.investments.filter(filterI);
+  renderWarehouses(ws);
+  renderInvestments(is_);
+  renderKPIs(ws, is_);
+  renderGrainChart(ws);
+}
+
+function setLayer(name) {
+  activeLayer = name;
+  document.querySelectorAll("#layerSwitch button").forEach(b =>
+    b.classList.toggle("active", b.dataset.layer === name));
+  if (name === "warehouses") {
+    if (layerINV) map.removeLayer(layerINV);
+    if (layerWH) layerWH.addTo(map);
+  } else if (name === "investments") {
+    if (layerWH) map.removeLayer(layerWH);
+    if (layerINV) layerINV.addTo(map);
+  } else {
+    if (layerWH) layerWH.addTo(map);
+    if (layerINV) layerINV.addTo(map);
+  }
+}
+
+async function main() {
+  initMap();
+  chartGrain = echarts.init(document.getElementById("chartGrain"), null, { renderer: "canvas" });
+  chartPrice = echarts.init(document.getElementById("chartPrice"), null, { renderer: "canvas" });
+  window.addEventListener("resize", () => { chartGrain.resize(); chartPrice.resize(); });
+
+  try {
+    DATA.warehouses = await loadCSV("../data/warehouses.csv");
+    DATA.investments = await loadCSV("../data/investments.csv");
+    DATA.prices = await loadCSV("../data/grain_prices.csv");
+  } catch (e) {
+    document.getElementById("updated").textContent = "数据加载失败：" + e.message + "（请通过本地 HTTP 服务打开，或使用 scripts/serve.sh）";
+    return;
+  }
+
+  // 填充筛选项
+  const provs = [...new Set(DATA.warehouses.map(w => w.province))].sort();
+  const grains = [...new Set(DATA.warehouses.map(w => w.main_grain))].sort();
+  const pf = document.getElementById("provinceFilter");
+  const gf = document.getElementById("grainFilter");
+  provs.forEach(p => { const o = document.createElement("option"); o.value = p; o.textContent = p; pf.appendChild(o); });
+  grains.forEach(g => { const o = document.createElement("option"); o.value = g; o.textContent = g; gf.appendChild(o); });
+  pf.addEventListener("change", applyFilters);
+  gf.addEventListener("change", applyFilters);
+
+  document.querySelectorAll("#layerSwitch button").forEach(b =>
+    b.addEventListener("click", () => setLayer(b.dataset.layer)));
+  document.getElementById("resetView").addEventListener("click", () => {
+    pf.value = ""; gf.value = ""; applyFilters();
+    map.setView([34.5, 108], 4);
+  });
+
+  applyFilters();
+  renderPriceChart(DATA.prices);
+
+  document.getElementById("updated").textContent =
+    `数据时点 ${new Date().toLocaleString("zh-CN")} · ${DATA.warehouses.length} 网点 / ${DATA.investments.length} 项目`;
+}
+
+main();
+</script>
+</body>
+</html>
